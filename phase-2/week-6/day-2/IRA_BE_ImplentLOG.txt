@@ -1,0 +1,2023 @@
+ITEM REGRESSION AGENT — BACKEND IMPLEMENTATION LOG
+Project: rag-mongo-demo
+Log scope: non-secret implementation discussion/instructions and phase API requests, responses, and test outcomes.
+Log format/location: plain text, project root, IRA_BE_ImplentLOG.txt
+Secrets: excluded.
+
+======================================================================
+2026-11-09 — Implementation workflow established
+======================================================================
+
+USER INSTRUCTION:
+Read ItemRegressionAgent_BackendArchitecture.md and implement its phases one at a time. Do not start a later phase until the user approves the completed phase. Test each phase in Postman and provide request/response bodies. Fix errors and keep the server running. Ask if architecture details are missing. Record implementation responses/discussion/instructions in a log.
+
+ASSISTANT RESPONSE:
+Will implement only Phase 1, validate its endpoint, then stop for approval before Phase 2. First checked the architecture's Phase 1 contract, current backend conventions, and repository state.
+
+CLARIFICATION ASKED:
+The mandatory response log was not defined in the architecture. Asked whether to capture API requests/responses only or also implementation discussion/instructions/approvals, and asked for log format and location.
+
+USER CLARIFICATION:
+Capture implementation discussion/instructions/approvals and non-secret messages, plus phase API requests/responses and test outcomes. Use a text file in the project root named IRA_BE_ImplentLOG.txt.
+
+IMPLEMENTATION SCOPE:
+Phase 1 only: POST /api/item-regression/issues/validate. Per the architecture, require a non-empty issue key and at least one usable summary, description, or acceptanceCriteria value. Normalize the six documented issue-context fields, generate runId and createdAt, and return the documented success envelope. No MongoDB, JIRA, or LLM call is part of Phase 1.
+
+======================================================================
+Phase 1 — Validate issue context
+======================================================================
+
+IMPLEMENTED:
+- Added POST /api/item-regression/issues/validate.
+- Added JSON-object and string-field validation.
+- Trimmed projectKey, issueId, issueKey, summary, description, and acceptanceCriteria.
+- Required issueKey and at least one non-empty summary/description/acceptanceCriteria field.
+- Returned HTTP 200 with status, message, UUID runId, normalized issueContext, and ISO createdAt.
+- Added endpoint to GET /api API index.
+
+POSTMAN REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/issues/validate
+Headers:
+  Content-Type: application/json
+Body (raw JSON):
+{
+  "projectKey": "SCRUM",
+  "issueId": "12345",
+  "issueKey": "Scrum-10",
+  "summary": "Example summary",
+  "description": "Example description",
+  "acceptanceCriteria": "Example acceptance criteria"
+}
+
+Expected success:
+HTTP 200
+{
+  "status": "success",
+  "message": "Issue context validated",
+  "data": {
+    "runId": "<generated UUID>",
+    "issueContext": {
+      "projectKey": "SCRUM",
+      "issueId": "12345",
+      "issueKey": "Scrum-10",
+      "summary": "Example summary",
+      "description": "Example description",
+      "acceptanceCriteria": "Example acceptance criteria"
+    },
+    "createdAt": "<ISO-8601 timestamp>"
+  }
+}
+
+Validation error request:
+Method: POST
+URL: http://localhost:3001/api/item-regression/issues/validate
+Headers:
+  Content-Type: application/json
+Body (raw JSON):
+{
+  "projectKey": "SCRUM",
+  "issueId": "12345",
+  "issueKey": " ",
+  "summary": " ",
+  "description": "",
+  "acceptanceCriteria": ""
+}
+
+Expected validation error:
+HTTP 400
+{
+  "status": "error",
+  "message": "Issue key and at least one usable issue text field are required."
+}
+
+LOCAL HTTP TEST OUTCOME:
+- `node --check server\index.js`: passed.
+- `GET http://localhost:3001/api/health`: HTTP 200; response body:
+  {"status":"OK","message":"Server is running"}
+- `GET http://localhost:3001/api`: HTTP 200; response listed `itemRegressionValidate` as `POST /api/item-regression/issues/validate`.
+- Valid request sent with surrounding whitespace to verify normalization: HTTP 200; actual response body:
+  {"status":"success","message":"Issue context validated","data":{"runId":"914862b8-bfdd-4ca4-9f11-b6e602c46991","issueContext":{"projectKey":"SCRUM","issueId":"12345","issueKey":"Scrum-10","summary":"Example summary","description":"Example description","acceptanceCriteria":"Example acceptance criteria"},"createdAt":"2026-11-09T07:11:44.319Z"}}
+- Missing issue key and all usable text: HTTP 400; actual response body:
+  {"status":"error","message":"Issue key and at least one usable issue text field are required."}
+- An initial curl probe did not preserve JSON quoting and sent malformed JSON; Express returned HTTP 400 with its JSON parser SyntaxError HTML response. The test was corrected to send a JSON-serialized body; the success and validation responses above are from the corrected requests.
+- Backend remained responsive after the tests.
+
+POSTMAN VERIFICATION:
+The available environment provided HTTP/curl and PowerShell tools, but no Postman execution tool. The request bodies and expected response bodies above are ready for replay in Postman. User Postman verification is pending.
+
+PHASE STATUS:
+Implemented and locally HTTP-tested; awaiting the user's Postman success confirmation and explicit approval. Phase 2 has not started.
+
+USER APPROVAL TO START PHASE 2:
+User stated: "Phase-1 returned success, implement phase-2"
+
+======================================================================
+Phase 2 — Retrieve candidates
+======================================================================
+
+IMPLEMENTATION INSTRUCTIONS AND RESPONSES:
+- User authorized Phase 2 after Phase 1 success.
+- Assistant stated it would implement Phase 2 only and inspect the retrieval contract, hybrid-search behavior, and job conventions.
+- Assistant stated it would reuse the existing BM25/vector score-fusion helpers, validate the Phase 2 request, and use a pollable job if retrieval remains active at the 10-second threshold.
+
+IMPLEMENTED:
+- Added POST /api/item-regression/runs/{runId}/retrieval.
+- Validates the UUID runId, issueContext object/string fields, required issue key/text, and positive safe-integer candidateLimit (default 50).
+- Builds the search query from summary, description, and acceptance criteria.
+- Uses the configured MongoDB collection and BM25/vector indexes, generates an embedding via the existing embedding service, runs BM25 and vector search, fuses scores with the existing default 0.5/0.5 weights, deduplicates by testcase ID, ranks candidates, and returns at most candidateLimit candidates.
+- Response includes candidate source fields, score evidence, requested candidate limit, query, and retrievalEvidence.
+- Returns HTTP 200 on completion within 10 seconds. If still running at 10 seconds, returns HTTP 202 and tracks completion/failure for polling.
+- Added GET /api/item-regression/jobs/{jobId} for Phase 2 retrieval jobs.
+- Added both endpoints to GET /api endpoint discovery.
+- Error responses do not disclose raw upstream error details or credentials.
+
+PHASE 2 POSTMAN SUCCESS REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/retrieval
+Headers:
+  Content-Type: application/json
+Body (raw JSON):
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "12345",
+    "issueKey": "Scrum-10",
+    "summary": "Example summary",
+    "description": "Example description",
+    "acceptanceCriteria": "Example acceptance criteria"
+  },
+  "candidateLimit": 3
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Candidate retrieval completed",
+  "data": {
+    "runId": "914862b8-bfdd-4ca4-9f11-b6e602c46991",
+    "query": "Example summary\nExample description\nExample acceptance criteria",
+    "candidateLimit": 3,
+    "candidates": [
+      {
+        "_id": "6adc87787a26901050158995",
+        "module": "BB(Blood Bank)",
+        "id": "TC_3999",
+        "preRequisites": "No Pre-requisite",
+        "title": "Blood Donation -> Donor  Acceptance - > Save",
+        "description": "Verify user is able to save Acceptance of a donor",
+        "steps": "1.Launch the application\r\n2.Login to the application with  valid credentials\r\n3.Click on patient service tab and select BB from dropdown\r\n4.Navigate to Functions - > Blood Donation - >  Donor Acceptance\r\n5.Patient details gets displayed under the field name \"Acceptance Work List\"\r\n6.Click on the Token Number\r\n7. Patient details that were entered in the Donor Visit Details screen get displayed under Donor Visit Details section.\r\n8.Enter mandatory fields\r\n - Weight ,Pulse ,B.P,Hb,R.R\r\n9 .Enter any of the relevant search criteria\r\n10.In the Acceptance Checklist section,  Select YES/NO against Disease name if applicable\r\n11. In the Other Health Parameters section,  Enter observations against the following fields  -Cardiovascular system                                                         - Respiratory system                                                    - Abdomen\r\n12.Click on Save button\r\n13.System suggested status gets displayed as ACCEPTED or REJECTED depending on the parameters entered in the above sections.\r\n14. Select the current status say ACCEPTED\r\n15. Select the relevant bag type say QUADRUPLE\r\n16. Select the Item ID\r\n17. Bag details gets updated automatically depending on the ID selected.\r\n18. Click on \" Save \" button",
+        "expectedResults": "Acceptance of a donor details should be save",
+        "automationManual": "Automated",
+        "priority": "P4",
+        "risk": "Critical",
+        "createdAt": "2026-10-24T10:24:56.241Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.9452,
+        "bm25Score": 35.679954528808594,
+        "bm25ScoreNormalized": 1,
+        "vectorScore": 0.8903308510780334,
+        "vectorScoreNormalized": 0.8903,
+        "hybridScore": 0.9452,
+        "foundIn": "both",
+        "originalRank": 1
+      },
+      {
+        "_id": "6adc87787a26901050158997",
+        "module": "BB(Blood Bank)",
+        "id": "TC_4001",
+        "preRequisites": "No Pre-requisite",
+        "title": "Blood Donation -> Donor  Acceptance - >  View",
+        "description": "Verify user is able to view  Acceptance of a donor details",
+        "steps": "1.Launch the application\r\n2.Login to the application with  valid credentials\r\n3.Click on patient service tab and select BB from dropdown\r\n4.Navigate to Functions - > Blood Donation - >  Donor Acceptance\r\n5.Patient details gets displayed under the field name \"Acceptance Work List\"                                       \r\n6.Click on View button",
+        "expectedResults": "It display UHID, Token number, Token Status ,Donor acceptance status",
+        "automationManual": "Automated",
+        "priority": "P3",
+        "risk": "Low",
+        "createdAt": "2026-10-24T10:24:56.241Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.9333,
+        "bm25Score": 34.81035614013672,
+        "bm25ScoreNormalized": 0.9756,
+        "vectorScore": 0.8909337520599365,
+        "vectorScoreNormalized": 0.8909,
+        "hybridScore": 0.9333,
+        "foundIn": "both",
+        "originalRank": 2
+      },
+      {
+        "_id": "6adc87787a26901050158996",
+        "module": "BB(Blood Bank)",
+        "id": "TC_4000",
+        "preRequisites": "No Pre-requisite",
+        "title": "Blood Donation -> Donor  Acceptance - > Status details Rejected/Deferred - > Save",
+        "description": "Verify user is able to save Acceptance of a donor",
+        "steps": "1.Launch the application\r\n2.Login to the application with  valid credentials\r\n3.Click on patient service tab and select BB from dropdown\r\n4.Navigate to Functions - > Blood Donation - >  Donor Acceptance\r\n5.Patient details gets displayed under the field name \"Acceptance Work List\"\r\n6.Click on the Token Number\r\n7. Patient details that were entered in the Donor Visit Details screen get displayed under Donor Visit Details section.\r\n8.Enter mandatory fields\r\n - Weight ,Pulse ,B.P,Hb,R.R\r\n9 .Enter any of the relevant search criteria\r\n10.In the Acceptance Checklist section,  Select YES/NO against Disease name if applicable\r\n11. In the Other Health Parameters section,  Enter observations against the following fields  -Cardiovascular system                                                         - Respiratory system                                                    - Abdomen\r\n12.Click on Save button\r\n13.System suggested status gets displayed as ACCEPTED or REJECTED depending on the parameters entered in the above sections.\r\n14. Select the current status REJECTED/DEFERRED.\r\n15.Enter the reason for reject/ deferred\r\n16.Click on \" Save \" button",
+        "expectedResults": "Acceptance of a donor details should be save",
+        "automationManual": "Automated",
+        "priority": "P4",
+        "risk": "Critical",
+        "createdAt": "2026-10-24T10:24:56.241Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.8905,
+        "bm25Score": 31.798904418945312,
+        "bm25ScoreNormalized": 0.8912,
+        "vectorScore": 0.8897135257720947,
+        "vectorScoreNormalized": 0.8897,
+        "hybridScore": 0.8905,
+        "foundIn": "both",
+        "originalRank": 3
+      }
+    ],
+    "retrievalEvidence": {
+      "method": "hybrid-bm25-vector",
+      "bm25CandidateCount": 40,
+      "vectorCandidateCount": 40,
+      "candidatesReturned": 3,
+      "embeddingModel": "mistral-embed"
+    }
+  }
+}
+
+PHASE 2 VALIDATION TEST:
+Request body used candidateLimit 0 with a structurally valid issueContext.
+Actual response: HTTP 400
+{"status":"error","message":"candidateLimit must be a positive safe integer."}
+
+PHASE 2 VALIDATION:
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200; both Phase 2 retrieval and job-status routes listed.
+- Candidate retrieval against configured MongoDB and embedding service: HTTP 200, returned 3 candidates from both BM25 and vector search (`foundIn: "both"`), and retrievalEvidence reported 40 BM25 and 40 vector candidates.
+- Candidate-limit validation: HTTP 400 as expected.
+- Backend remained responsive.
+
+POSTMAN VERIFICATION:
+The environment provided HTTP tools but no Postman execution tool. The request and actual response above are locally verified and ready to replay in Postman. User Postman verification and approval to begin Phase 3 are pending.
+
+PHASE STATUS:
+Phase 2 is implemented and locally HTTP-tested. Phase 3 has not started.
+
+ASSISTANT PHASE 2 COMPLETION RESPONSE:
+Phase 2 was implemented in server/index.js and checked against the configured MongoDB and embedding service. The successful request returned HTTP 200 and three candidates from BM25 and vector search; candidateLimit 0 returned the expected HTTP 400. Syntax validation passed and the server health endpoint returned HTTP 200. The complete request and actual response are recorded above. A Postman execution tool was not available, so user Postman replay/verification remains pending. Phase 3 has not started; user approval is required before proceeding.
+
+======================================================================
+Phase 3 — Evaluate candidates
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-2 returned success, please proceed to phase-3"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 3 only, use the existing semantic reranker and architecture response fields, test the endpoint, and stop for approval before Phase 4.
+
+IMPLEMENTED:
+- Added POST /api/item-regression/runs/{runId}/evaluation.
+- Validates UUID runId, issueContext, issue key/text, candidate array, and candidate testcase IDs.
+- Supports an empty candidate array with HTTP 200 and an empty results array.
+- Calls the existing rerankDocuments service with issue text built from summary, description, and acceptance criteria.
+- Converts the service's normalized rerankScore to aiScore 0–100.
+- Uses the score bands already present in the reranker prompt: scores >=55 are Relevant; lower scores are Not Relevant.
+- Supplies an evidence-based reasoning string using the rerank score and returned BM25/vector/hybrid evidence.
+- The architecture does not specify a separate priority inference/mapping rule. To avoid inventing one, aiPriority retains the source testcase priority, with the response explicitly identifying this choice.
+- Returns HTTP 200 for completion within 10 seconds, otherwise HTTP 202 and a jobId. Extended the item-regression job-status endpoint to return evaluation-job status/results.
+- Added the endpoint to GET /api endpoint discovery.
+
+PHASE 3 REQUEST BODY TESTED:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/evaluation
+Headers:
+  Content-Type: application/json
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "12345",
+    "issueKey": "Scrum-10",
+    "summary": "Blood donor acceptance",
+    "description": "Save donor acceptance details",
+    "acceptanceCriteria": "Acceptance should be saved"
+  },
+  "candidates": [
+    {
+      "id": "TC_3999",
+      "title": "Blood Donation - Donor Acceptance - Save",
+      "module": "BB(Blood Bank)",
+      "description": "Verify user is able to save Acceptance of a donor",
+      "priority": "P4",
+      "score": 0.9452,
+      "hybridScore": 0.9452,
+      "bm25Score": 35.6799,
+      "vectorScore": 0.8903,
+      "foundIn": "both",
+      "originalRank": 1,
+      "steps": "Save donor acceptance",
+      "expectedResults": "Acceptance details should be saved"
+    },
+    {
+      "id": "TC_4001",
+      "title": "Blood Donation - Donor Acceptance - View",
+      "module": "BB(Blood Bank)",
+      "description": "Verify user is able to view Acceptance of a donor details",
+      "priority": "P3",
+      "score": 0.9333,
+      "hybridScore": 0.9333,
+      "bm25Score": 34.8103,
+      "vectorScore": 0.8909,
+      "foundIn": "both",
+      "originalRank": 2,
+      "steps": "View donor acceptance",
+      "expectedResults": "Acceptance status displayed"
+    },
+    {
+      "id": "TC_4000",
+      "title": "Blood Donation - Donor Acceptance - Rejected",
+      "module": "BB(Blood Bank)",
+      "description": "Verify user is able to save Acceptance of a donor",
+      "priority": "P4",
+      "score": 0.8905,
+      "hybridScore": 0.8905,
+      "bm25Score": 0.8905,
+      "vectorScore": 0.8897,
+      "foundIn": "both",
+      "originalRank": 3,
+      "steps": "Save rejected donor",
+      "expectedResults": "Rejection details saved"
+    }
+  ]
+}
+
+ACTUAL POST RESPONSE (HTTP 202):
+{"status":"success","message":"Evaluation started","data":{"jobId":"job-1794209618679-0n0wyjxpi"}}
+
+ACTUAL COMPLETED JOB RESPONSE (GET /api/item-regression/jobs/job-1794209618679-0n0wyjxpi, HTTP 200):
+{
+  "status": "success",
+  "message": "Job status retrieved",
+  "data": {
+    "jobId": "job-1794209618679-0n0wyjxpi",
+    "status": "completed",
+    "message": "Candidate evaluation completed",
+    "result": {
+      "runId": "914862b8-bfdd-4ca4-9f11-b6e602c46991",
+      "results": [
+        {
+          "id": "TC_3999",
+          "title": "Blood Donation - Donor Acceptance - Save",
+          "module": "BB(Blood Bank)",
+          "description": "Verify user is able to save Acceptance of a donor",
+          "priority": "P4",
+          "score": 0.9452,
+          "hybridScore": 0.9452,
+          "bm25Score": 35.6799,
+          "vectorScore": 0.8903,
+          "foundIn": "both",
+          "originalRank": 1,
+          "steps": "Save donor acceptance",
+          "expectedResults": "Acceptance details should be saved",
+          "rerankScore": 0.97,
+          "rerankModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "rerankProvider": "nvidia",
+          "fallbackUsed": true,
+          "newRank": 1,
+          "tcId": "TC_3999",
+          "aiScore": 97,
+          "reasoning": "Semantic reranking compared the issue text with testcase title, module, priority, and description. Score: 97/100. Retrieval evidence: retrieved by both; hybrid score 0.9452; BM25 score 35.6799; vector score 0.8903. Source testcase priority P4 is retained; no separate priority mapping is defined.",
+          "aiPriority": "P4",
+          "result": "Relevant"
+        },
+        {
+          "id": "TC_4000",
+          "title": "Blood Donation - Donor Acceptance - Rejected",
+          "module": "BB(Blood Bank)",
+          "description": "Verify user is able to save Acceptance of a donor",
+          "priority": "P4",
+          "score": 0.8905,
+          "hybridScore": 0.8905,
+          "bm25Score": 0.8905,
+          "vectorScore": 0.8897,
+          "foundIn": "both",
+          "originalRank": 3,
+          "steps": "Save rejected donor",
+          "expectedResults": "Rejection details saved",
+          "rerankScore": 0.86,
+          "rerankModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "rerankProvider": "nvidia",
+          "fallbackUsed": true,
+          "newRank": 2,
+          "tcId": "TC_4000",
+          "aiScore": 86,
+          "reasoning": "Semantic reranking compared the issue text with testcase title, module, priority, and description. Score: 86/100. Retrieval evidence: retrieved by both; hybrid score 0.8905; BM25 score 0.8905; vector score 0.8897. Source testcase priority P4 is retained; no separate priority mapping is defined.",
+          "aiPriority": "P4",
+          "result": "Relevant"
+        },
+        {
+          "id": "TC_4001",
+          "title": "Blood Donation - Donor Acceptance - View",
+          "module": "BB(Blood Bank)",
+          "description": "Verify user is able to view Acceptance of a donor details",
+          "priority": "P3",
+          "score": 0.9333,
+          "hybridScore": 0.9333,
+          "bm25Score": 34.8103,
+          "vectorScore": 0.8909,
+          "foundIn": "both",
+          "originalRank": 2,
+          "steps": "View donor acceptance",
+          "expectedResults": "Acceptance status displayed",
+          "rerankScore": 0.62,
+          "rerankModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "rerankProvider": "nvidia",
+          "fallbackUsed": true,
+          "newRank": 3,
+          "tcId": "TC_4001",
+          "aiScore": 62,
+          "reasoning": "Semantic reranking compared the issue text with testcase title, module, priority, and description. Score: 62/100. Retrieval evidence: retrieved by both; hybrid score 0.9333; BM25 score 34.8103; vector score 0.8909. Source testcase priority P3 is retained; no separate priority mapping is defined.",
+          "aiPriority": "P3",
+          "result": "Relevant"
+        }
+      ],
+      "candidatesEvaluated": 3,
+      "evaluationEvidence": {
+        "method": "configured-semantic-reranker",
+        "relevantScoreThreshold": 55,
+        "prioritySource": "testcase priority retained because no separate priority mapping is defined",
+        "fallbackUsed": true
+      }
+    }
+  }
+}
+
+EMPTY-CANDIDATE TEST:
+Request body:
+{"issueContext":{"issueKey":"Scrum-10","summary":"Summary","description":"","acceptanceCriteria":""},"candidates":[]}
+Actual response: HTTP 200
+{"status":"success","message":"Candidate evaluation completed","data":{"runId":"914862b8-bfdd-4ca4-9f11-b6e602c46991","results":[],"candidatesEvaluated":0}}
+
+CONFIGURED LLM CONNECTION TEST:
+POST /api/llm/test-connection body:
+{"provider":"nvidia","model":"nvidia/nemotron-3.5-lightning-30b-a3b"}
+Actual response: HTTP 200
+{"success":true,"provider":"nvidia","model":"nvidia/nemotron-3.5-lightning-30b-a3b","response":"OK","latencyMs":5849,"message":"Connection successful to NVIDIA NIM / Integrate API (5849ms)"}
+Evaluation output reported `fallbackUsed: true`; this is preserved in the API response. The separate configured-provider connection check succeeded. No credential values were read into or written to this log.
+
+TEST EXECUTION NOTES:
+- Initial PowerShell test command was rejected before sending a request because its hashtable contained duplicate `candidates` keys. Corrected the test harness and then received HTTP 202.
+- The evaluation exceeded 10 seconds and correctly returned 202 with a jobId. Polling returned pending status before the completed response recorded above.
+- Empty-candidate path returned HTTP 200 with zero results.
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200 and includes the evaluation endpoint.
+- Postman itself was not available as an execution tool. User Postman verification remains pending.
+
+PHASE STATUS:
+Phase 3 implementation and local HTTP validation are complete. Phase 4 has not started. User Postman verification and explicit approval are required before Phase 4.
+
+ASSISTANT PHASE 3 COMPLETION RESPONSE:
+Phase 3 is implemented at POST /api/item-regression/runs/{runId}/evaluation. Local syntax and server health checks passed. A three-candidate request returned HTTP 202 because evaluation exceeded 10 seconds; the job completed and GET /api/item-regression/jobs/{jobId} returned HTTP 200 with three evaluated results. An empty candidate list returned HTTP 200 and an empty results array. The configured NVIDIA LLM connection test returned success. The result reports fallbackUsed=true; this is surfaced, not hidden. Source testcase priorities are retained as aiPriority because no separate mapping is specified. The request and actual response bodies are recorded above. Phase 4 has not started; user Postman replay/verification and explicit approval are required.
+
+USER FOLLOW-UP:
+User asked: "what is issuecontext, give me detailed endpoint"
+
+ASSISTANT CLARIFICATION:
+`issueContext` is the JSON object returned at `data.issueContext` by Phase 1 (`POST /api/item-regression/issues/validate`). It is not a quoted string. For the Phase 3 raw JSON body, either paste the actual object/array values, or set Postman variables as JSON strings and interpolate them unquoted (`"issueContext": {{issueContext}}`, `"candidates": {{candidates}}`). Do not add quotes around those object-valued variables.
+
+DETAILED PHASE 3 POSTMAN ENDPOINT:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/{{runId}}/evaluation
+Path parameter `runId`: `data.runId` returned by Phase 1.
+Header: `Content-Type: application/json`
+Body: use `data.issueContext` from Phase 1 and `data.candidates` from Phase 2 as JSON object/array values. Example body and response details are provided to the user in the assistant follow-up response.
+For HTTP 202, take `data.jobId` and call `GET http://localhost:3001/api/item-regression/jobs/{{jobId}}` until `data.status` is `completed` or `failed`.
+
+PHASE GATE:
+User has not approved Phase 4. Phase 4 remains unstarted.
+
+======================================================================
+Phase 4 — Calculate inclusion decisions
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-3 is success, proceed with phase-4"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 4 only, validate each evaluated result, apply the documented cutoff of 70, test success and validation responses, and stop before Phase 5.
+
+IMPLEMENTED:
+- Added POST /api/item-regression/runs/{runId}/decisions.
+- Validates the Phase 1 UUID runId.
+- Requires results to be an array of objects with numeric finite aiScore values from 0 through 100.
+- Preserves all evaluated result fields and adds `toBeIncluded: "Yes"` when aiScore >=70, otherwise `"No"`.
+- Handles an empty results array with HTTP 200 and an empty output array.
+- Added the endpoint to GET /api API discovery.
+
+PHASE 4 POSTMAN REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/decisions
+Headers:
+  Content-Type: application/json
+Body:
+{
+  "results": [
+    {
+      "tcId": "TC_BELOW",
+      "aiScore": 69,
+      "reasoning": "below threshold",
+      "aiPriority": "P3",
+      "result": "Relevant"
+    },
+    {
+      "tcId": "TC_BOUNDARY",
+      "aiScore": 70,
+      "reasoning": "at threshold",
+      "aiPriority": "P2",
+      "result": "Relevant"
+    },
+    {
+      "tcId": "TC_ABOVE",
+      "aiScore": 86,
+      "reasoning": "above threshold",
+      "aiPriority": "P1",
+      "result": "Relevant"
+    },
+    {
+      "tcId": "TC_ZERO",
+      "aiScore": 0,
+      "reasoning": "minimum score",
+      "aiPriority": "NA",
+      "result": "Not Relevant"
+    }
+  ]
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Inclusion decisions calculated",
+  "data": {
+    "runId": "914862b8-bfdd-4ca4-9f11-b6e602c46991",
+    "results": [
+      {
+        "tcId": "TC_BELOW",
+        "aiScore": 69,
+        "reasoning": "below threshold",
+        "aiPriority": "P3",
+        "result": "Relevant",
+        "toBeIncluded": "No"
+      },
+      {
+        "tcId": "TC_BOUNDARY",
+        "aiScore": 70,
+        "reasoning": "at threshold",
+        "aiPriority": "P2",
+        "result": "Relevant",
+        "toBeIncluded": "Yes"
+      },
+      {
+        "tcId": "TC_ABOVE",
+        "aiScore": 86,
+        "reasoning": "above threshold",
+        "aiPriority": "P1",
+        "result": "Relevant",
+        "toBeIncluded": "Yes"
+      },
+      {
+        "tcId": "TC_ZERO",
+        "aiScore": 0,
+        "reasoning": "minimum score",
+        "aiPriority": "NA",
+        "result": "Not Relevant",
+        "toBeIncluded": "No"
+      }
+    ]
+  }
+}
+
+VALIDATION REQUEST:
+{
+  "results": [
+    {
+      "tcId": "TC_INVALID",
+      "aiScore": 101
+    }
+  ]
+}
+
+ACTUAL VALIDATION RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "Result at index 0 must be an object with an aiScore from 0 to 100."
+}
+
+TEST OUTCOME:
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200 and includes the Phase 4 endpoint.
+- Scores 69, 70, 86, and 0 verified expected inclusion decisions; exact boundary 70 returns `Yes`.
+- Score 101 rejected with HTTP 400 and explicit error response.
+- Phase 4 endpoint completed synchronously; async path is not applicable.
+- Postman itself was not available as an execution tool. User Postman verification and Phase 5 authorization are pending.
+
+PHASE STATUS:
+Phase 4 is implemented and locally HTTP-tested. Phase 5 has not started. User Postman verification and explicit approval are required before Phase 5.
+
+======================================================================
+Phase 5 — Save JSON run log
+======================================================================
+
+USER APPROVAL:
+User stated: "phase-4 is success, proceed to phase-5"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 5 only, persist the issue context and decisions as an immutable JSON run log in repository-root ITEM REGRESSION LOG, test success and validation responses, and stop before Phase 6.
+
+IMPLEMENTED:
+- Added POST /api/item-regression/runs/{runId}/log.
+- Validates the Phase 1 UUID runId, issueContext object/string fields, issue key/text, safe filename characters in the issue key, results array, aiScore 0–100, and `toBeIncluded` consistency with the documented score >=70 rule.
+- Creates repository-root `ITEM REGRESSION LOG` if it does not exist.
+- Writes `{runId, createdAt, issueContext, results}` as formatted JSON.
+- Filename is `<IssueKey>_DDMMYYYY_HHMMSS.json`, formatted with Asia/Kolkata time, and uses exclusive file creation to avoid overwriting existing run logs.
+- Returns HTTP 201 with runId, filename, and ISO creation time.
+- Returns explicit HTTP 400 validation errors and HTTP 500 filesystem errors; no secrets are returned.
+- Added the endpoint to GET /api API discovery.
+
+PHASE 5 POSTMAN REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/log
+Headers:
+  Content-Type: application/json
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "12345",
+    "issueKey": "Scrum-10",
+    "summary": "Blood donor acceptance",
+    "description": "Save donor acceptance details",
+    "acceptanceCriteria": "Acceptance should be saved"
+  },
+  "results": [
+    {
+      "tcId": "TC_3999",
+      "aiScore": 97,
+      "reasoning": "Relevant to donor acceptance save",
+      "aiPriority": "P4",
+      "result": "Relevant",
+      "toBeIncluded": "Yes"
+    },
+    {
+      "tcId": "TC_4000",
+      "aiScore": 86,
+      "reasoning": "Relevant to donor acceptance rejection flow",
+      "aiPriority": "P4",
+      "result": "Relevant",
+      "toBeIncluded": "Yes"
+    },
+    {
+      "tcId": "TC_4001",
+      "aiScore": 62,
+      "reasoning": "Less relevant donor acceptance view flow",
+      "aiPriority": "P3",
+      "result": "Relevant",
+      "toBeIncluded": "No"
+    }
+  ]
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 201):
+{
+  "status": "success",
+  "message": "Run log saved",
+  "data": {
+    "runId": "914862b8-bfdd-4ca4-9f11-b6e602c46991",
+    "filename": "Scrum-10_09112026_135952.json",
+    "createdAt": "2026-11-09T08:29:52.893Z"
+  }
+}
+
+CREATED FILE VERIFICATION:
+Path: ITEM REGRESSION LOG/Scrum-10_09112026_135952.json
+The file was read back successfully. It contains the runId, creation timestamp, normalized issueContext, and all three testcase results and inclusion decisions from the request.
+
+VALIDATION REQUEST:
+{
+  "issueContext": {
+    "issueKey": "Scrum-10",
+    "summary": "Issue summary"
+  },
+  "results": [
+    {
+      "tcId": "TC_3999",
+      "aiScore": 80,
+      "toBeIncluded": "No"
+    }
+  ]
+}
+
+ACTUAL VALIDATION RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "Result at index 0 must have an aiScore from 0 to 100 and a matching toBeIncluded decision."
+}
+
+TEST OUTCOME:
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200 and includes the Phase 5 save-log endpoint.
+- Save with three valid evaluated/decided results: HTTP 201.
+- JSON file exists at requested root-level folder and was read back to verify contents.
+- Mismatched inclusion decision rejected with HTTP 400.
+- The log filename timestamp `09112026_135952` matches the file's local creation time in Asia/Kolkata.
+- Postman itself was not available as an execution tool. User Postman verification and Phase 6 authorization are pending.
+
+PHASE STATUS:
+Phase 5 is implemented and locally HTTP-tested. Phase 6 has not started. User Postman verification and explicit approval are required before Phase 6.
+
+======================================================================
+Phase 6 — Read run results
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-5 is success, proceed to phase-6"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 6 only: read a saved run JSON by runId, return its issue context/results, verify successful reads and missing-log handling, then stop for approval.
+
+IMPLEMENTED:
+- Added GET /api/item-regression/runs/{runId}/results.
+- Validates the runId as a UUID.
+- Scans JSON logs in the repository-root ITEM REGRESSION LOG directory and finds the record by exact stored runId.
+- Returns runId, createdAt, issueContext, results, and decisions.
+- Returns HTTP 404 with `{"status":"error","message":"Run log not found"}` if no run log matches or the folder does not exist.
+- Returns explicit HTTP 500 for unreadable/invalid JSON or other filesystem failures.
+- Added the endpoint to GET /api API discovery.
+- Does not return unrelated file paths or environment/configuration values.
+
+PHASE 6 SUCCESS REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/results
+Headers: none required
+Params: runId path parameter; no query parameters
+Body: none
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Run results retrieved",
+  "data": {
+    "runId": "914862b8-bfdd-4ca4-9f11-b6e602c46991",
+    "createdAt": "2026-11-09T08:29:52.893Z",
+    "issueContext": {
+      "projectKey": "SCRUM",
+      "issueId": "12345",
+      "issueKey": "Scrum-10",
+      "summary": "Blood donor acceptance",
+      "description": "Save donor acceptance details",
+      "acceptanceCriteria": "Acceptance should be saved"
+    },
+    "results": [
+      {
+        "tcId": "TC_3999",
+        "aiScore": 97,
+        "reasoning": "Relevant to donor acceptance save",
+        "aiPriority": "P4",
+        "result": "Relevant",
+        "toBeIncluded": "Yes"
+      },
+      {
+        "tcId": "TC_4000",
+        "aiScore": 86,
+        "reasoning": "Relevant to donor acceptance rejection flow",
+        "aiPriority": "P4",
+        "result": "Relevant",
+        "toBeIncluded": "Yes"
+      },
+      {
+        "tcId": "TC_4001",
+        "aiScore": 62,
+        "reasoning": "Less relevant donor acceptance view flow",
+        "aiPriority": "P3",
+        "result": "Relevant",
+        "toBeIncluded": "No"
+      }
+    ]
+  }
+}
+
+MISSING RUN REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/results
+Headers: none required
+Params: runId path parameter; no query parameters
+Body: none
+
+ACTUAL MISSING RUN RESPONSE (HTTP 404):
+{
+  "status": "error",
+  "message": "Run log not found"
+}
+
+TEST OUTCOME:
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200 and includes the Phase 6 read-results endpoint.
+- Saved Phase 5 run read by runId: HTTP 200, returned issue context, all three results, and their inclusion decisions.
+- Unknown UUID runId: HTTP 404 with documented error envelope/message.
+- Postman itself was not available as an execution tool. User Postman verification and Phase 7 authorization are pending.
+
+PHASE STATUS:
+Phase 6 is implemented and locally HTTP-tested. Phase 7 has not started. User Postman verification and explicit approval are required before Phase 7.
+
+======================================================================
+Phase 7 — Read testcase detail
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-6 is success, proceed to Phase-7"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 7 only: fetch a testcase by TC ID from the configured MongoDB collection, map missing execution metadata to NA, test found and not-found cases, then stop for approval.
+
+IMPLEMENTED:
+- Added GET /api/item-regression/testcases/{tcId}.
+- Validates a non-empty testcase ID with a maximum length of 200 characters.
+- Queries the configured MongoDB collection by exact `id`, `testCaseId`, or `testcase_id`.
+- Uses a limited projection of testcase and supported execution metadata fields; does not return the embedding or entire Mongo document.
+- Returns testcase ID, title, description, module, prerequisites, steps, expected result, actual result, evidence, priority, executor, execution date, and result.
+- Returns `NA` for missing actual result, evidence, executor, execution date, and result; also returns `NA` for absent standard testcase fields.
+- Returns HTTP 404 with the architecture's `Testcase not found` message when no match is found; MongoDB configuration/lookup failures return HTTP 502 with an explicit safe message.
+- Added the endpoint to GET /api API discovery.
+
+PHASE 7 SUCCESS REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/testcases/TC_3999
+Headers: none required
+Params: `tcId` path parameter; no query parameters
+Body: none
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Testcase retrieved",
+  "data": {
+    "tcId": "TC_3999",
+    "title": "Blood Donation -> Donor  Acceptance - > Save",
+    "description": "Verify user is able to save Acceptance of a donor",
+    "module": "BB(Blood Bank)",
+    "preRequisites": "No Pre-requisite",
+    "steps": "1.Launch the application\r\n2.Login to the application with  valid credentials\r\n3.Click on patient service tab and select BB from dropdown\r\n4.Navigate to Functions - > Blood Donation - >  Donor Acceptance\r\n5.Patient details gets displayed under the field name \"Acceptance Work List\"\r\n6.Click on the Token Number\r\n7. Patient details that were entered in the Donor Visit Details screen get displayed under Donor Visit Details section.\r\n8.Enter mandatory fields\r\n - Weight ,Pulse ,B.P,Hb,R.R\r\n9 .Enter any of the relevant search criteria\r\n10.In the Acceptance Checklist section,  Select YES/NO against Disease name if applicable\r\n11. In the Other Health Parameters section,  Enter observations against the following fields  -Cardiovascular system                                                         - Respiratory system                                                    - Abdomen\r\n12.Click on Save button\r\n13.System suggested status gets displayed as ACCEPTED or REJECTED depending on the parameters entered in the above sections.\r\n14. Select the current status say ACCEPTED\r\n15. Select the relevant bag type say QUADRUPLE\r\n16. Select the Item ID\r\n17. Bag details gets updated automatically depending on the ID selected.\r\n18. Click on \" Save \" button",
+    "expectedResult": "Acceptance of a donor details should be save",
+    "actualResult": "NA",
+    "evidence": "NA",
+    "priority": "P4",
+    "executedBy": "NA",
+    "executedOn": "NA",
+    "result": "NA"
+  }
+}
+
+MISSING TESTCASE REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/testcases/TC_NOT_PRESENT_000000
+Headers: none required
+Params: `tcId` path parameter; no query parameters
+Body: none
+
+ACTUAL MISSING TESTCASE RESPONSE (HTTP 404):
+{
+  "status": "error",
+  "message": "Testcase not found"
+}
+
+INVALID TESTCASE ID REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/testcases/%20
+Headers: none required
+Params: blank `tcId` after decoding; no query parameters
+Body: none
+
+ACTUAL INVALID ID RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "A valid testcase ID is required."
+}
+
+TEST OUTCOME:
+- `node --check server\index.js`: passed.
+- GET `/api/health`: HTTP 200.
+- GET `/api`: HTTP 200 and includes the Phase 7 testcase-detail endpoint.
+- Existing testcase `TC_3999` found in configured MongoDB collection: HTTP 200 with stored source fields and `NA` for unavailable execution data.
+- Unknown testcase ID: HTTP 404 with documented message.
+- Whitespace-only testcase ID: HTTP 400 with explicit validation message.
+- Postman itself was not available as an execution tool. User Postman verification and Phase 8 authorization are pending.
+
+PHASE STATUS:
+Phase 7 is implemented and locally HTTP-tested. Phase 8 has not started. User Postman verification and explicit approval are required before Phase 8.
+
+======================================================================
+Phase 8 - Export included results
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-7 is success, proceed to Phase-8"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Phase 8 only: export results whose `toBeIncluded` is `Yes` as Excel or PDF, test both binary responses and documented errors, record Postman-ready requests and actual outcomes, then stop for user verification/approval.
+
+IMPLEMENTED:
+- Added GET /api/item-regression/runs/{runId}/export?format=xlsx|pdf.
+- Validates the UUID runId, format, saved issue key and run data; returns explicit 400/404/500 JSON errors.
+- Exports only results where `toBeIncluded` is exactly `Yes`.
+- Excel export contains the seven search-result columns plus testcase steps, expected/actual results, evidence, priority and execution details. Missing testcase detail values use `NA`.
+- PDF export contains the seven search-result columns in a landscape, paginated table.
+- Download names use the issue key and Asia/Kolkata time in `DDMMYYYY_HHMMSS` form.
+- Added `pdfkit` as a root dependency because no PDF generator was present; `xlsx` was already available. `npm install` completed with existing deprecation/audit warnings; no unrelated dependency remediation was performed.
+- Added the export endpoint to GET /api discovery.
+
+PHASE 8 EXCEL REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/export?format=xlsx
+Headers: none required
+Params: `runId` path parameter; `format=xlsx` query parameter
+Body: none
+
+ACTUAL EXCEL RESPONSE (HTTP 200):
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+Content-Disposition: attachment; filename="Scrum-10_09112026_141554.xlsx"
+Content-Length: 21624
+Response body: binary XLSX attachment (no JSON status/message envelope).
+Workbook columns: TC ID, TC Desc, AI Score, AI Evaluation/Reasoning for the Score, AI Priority, Result, To Be Included, Steps, Expected Result, Actual Result, Evidence/ Snaps, Priority, Executed By, Executed On, Execution Result.
+Workbook rows: TC_3999 (Yes) and TC_4000 (Yes); excluded TC_4001 was not present. Testcase Steps values were populated from the configured MongoDB collection.
+
+PHASE 8 PDF REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/export?format=pdf
+Headers: none required
+Params: `runId` path parameter; `format=pdf` query parameter
+Body: none
+
+ACTUAL PDF RESPONSE (HTTP 200):
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="Scrum-10_09112026_141554.pdf"
+Content-Length: 2245 on the first PDF verification; subsequent generated PDF length was 2243 bytes as the generation timestamp changed.
+Response body: binary PDF attachment (no JSON status/message envelope).
+PDF content verification: valid `%PDF-1.3` signature and `%%EOF`; decoded PDF text contains all seven required result columns and included rows TC_3999 and TC_4000; excluded TC_4001 is absent.
+
+INVALID FORMAT REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/914862b8-bfdd-4ca4-9f11-b6e602c46991/export?format=csv
+Headers: none required
+Params: valid `runId`; invalid `format=csv`
+Body: none
+
+ACTUAL INVALID FORMAT RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "format must be either xlsx or pdf."
+}
+
+MISSING RUN REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/export?format=pdf
+Headers: none required
+Params: syntactically valid but unknown `runId`; `format=pdf`
+Body: none
+
+ACTUAL MISSING RUN RESPONSE (HTTP 404):
+{
+  "status": "error",
+  "message": "Run log not found"
+}
+
+TEST OUTCOME:
+- `node --check server\index.js`: passed after implementation and API discovery update.
+- GET `/api/health`: HTTP 200, `{"status":"OK","message":"Server is running"}`.
+- GET `/api`: HTTP 200 and lists the Phase 8 export route.
+- Excel download returned HTTP 200 with correct MIME type and timestamped filename; workbook was read back with `xlsx` and verified to include only the two Yes results and testcase detail columns.
+- PDF download returned HTTP 200 with correct MIME type and timestamped filename; PDF header/EOF and extracted result column/case text were verified, with only included rows.
+- Invalid format returned HTTP 400 and unknown run returned HTTP 404 with the expected JSON error envelopes.
+- Two early PDF content-check attempts did not decode PDFKit's compressed/hex text stream correctly; the validator was corrected and the PDF content checks then passed. This was a test-script issue, not an export failure.
+- Postman itself was not available as an execution tool. Requests and actual local HTTP outcomes are recorded here for manual Postman replay.
+
+PHASE STATUS:
+Phase 8 is implemented and locally HTTP-tested. User asked for the request body and filename details, which were answered: both GET requests have no body, and the download filename is supplied in the Content-Disposition response header as `<IssueKey>_DDMMYYYY_HHMMSS.xlsx|pdf` in Asia/Kolkata time.
+
+USER VERIFICATION:
+User stated: "Phase-8 is success"
+
+BACKEND IMPLEMENTATION STATUS:
+All eight backend architecture phases are implemented and user-approved. The backend architecture defines no Phase 9. The frontend architecture remains a separate implementation scope.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 1
+======================================================================
+
+USER INSTRUCTION:
+Read ItemRegressionAgent_FrontendArchitecture.md and implement its phases one at a time. Stop for approval after each phase. Provide Postman request/response details after each phase, fix errors, keep the server running, ask if details are missing, take a snapshot at every phase completion, and log implementation discussion/instructions/responses.
+
+PHASE BREAKDOWN CLARIFICATION:
+The frontend architecture provides eight API interaction steps but does not define implementation phase boundaries or identify which phase contains the JIRA entry/navigation UI.
+
+ASSISTANT QUESTION:
+Asked whether to treat the eight API sequence steps as phases, implement UI then API, or use a custom phase breakdown.
+
+USER RESPONSE:
+"ui_then_api"
+
+POSTMAN REQUIREMENT CLARIFICATION:
+Phase 1 under the selected UI-first breakdown has no frontend API request or response. Asked how to meet the Postman request/response requirement for this UI-only phase.
+
+USER RESPONSE:
+"include_validation"
+
+PHASE 1 SCOPE:
+- Add the Item Regression action beside Generate Test Case on the JIRA Tickets tab.
+- Enable it only when exactly one ticket is selected.
+- Navigate to `/item-regression` with the selected issue context in route state.
+- Render the architecture title and Back To Home navigation; redirect direct route entry without issue context to app home.
+- Keep the existing Generate Test Case behavior unchanged.
+- Separately replay the already implemented backend issue-validation endpoint as requested. Do not wire the frontend API sequence yet; later API phases are not started.
+
+IMPLEMENTED:
+- Wrapped the active frontend entry point in BrowserRouter.
+- Added `/item-regression` React Router route with a missing-context redirect.
+- Added a standalone Phase 1 landing shell showing `RAG | I-R-A`, Back To Home, and the selected issue key/summary.
+- Added Item Regression beside Generate Test Case, disabled unless exactly one ticket is selected.
+- Passed projectKey, issueId, issueKey, summary, description, and acceptanceCriteria using route state.
+- Back To Home returns to the JIRA view.
+
+POSTMAN-STYLE VALIDATION REQUEST (EXISTING BACKEND ENDPOINT):
+Method: POST
+URL: http://localhost:3001/api/item-regression/issues/validate
+Headers: Content-Type: application/json
+Params: none
+Body:
+{
+  "projectKey": "Scrum",
+  "issueId": "10010",
+  "issueKey": "Scrum-10",
+  "summary": "Verify saved donor acceptance",
+  "description": "Example description",
+  "acceptanceCriteria": "Example acceptance criteria"
+}
+
+ACTUAL RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Issue context validated",
+  "data": {
+    "runId": "523d84b5-1bb7-4799-ab34-2aaf814a87a6",
+    "issueContext": {
+      "projectKey": "Scrum",
+      "issueId": "10010",
+      "issueKey": "Scrum-10",
+      "summary": "Verify saved donor acceptance",
+      "description": "Example description",
+      "acceptanceCriteria": "Example acceptance criteria"
+    },
+    "createdAt": "2026-11-09T10:00:12.686Z"
+  }
+}
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed. Vite emitted the existing >500 kB chunk-size advisory.
+- Frontend dev server: available at http://localhost:3000.
+- Backend GET /api/health: HTTP 200, status OK.
+- Browser UI test with zero selected tickets: Item Regression disabled.
+- Browser UI test with exactly one selected ticket: Item Regression enabled.
+- Browser UI test with multiple selected tickets: Item Regression disabled.
+- Selected JIRA issue SCRUM-10 navigated to `/item-regression`; the destination displayed `RAG | I-R-A` and `SCRUM-10 — Nurse Activities Raise Request`.
+- Back To Home returned to the JIRA Tickets view.
+- Direct navigation to `/item-regression` without route issue context redirected to app home.
+- Phase snapshot captured in the conversation using the integrated browser; it shows the Back To Home button, title, and selected issue context.
+- The validation API request above is a manual Postman-style test of the existing backend endpoint. Frontend API wiring is not part of this phase and has not started.
+
+PHASE STATUS:
+Frontend Phase 1 is implemented and browser/build/API tested. Stop here and wait for explicit user approval before Phase 2.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 2
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-1 is success, proceed to Phase-2"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement only Phase 2: submit the selected JIRA issue to the existing validation endpoint, navigate with validated context and `runId` only on success, display API errors explicitly, verify request/response and UI behavior, capture a phase snapshot, update this log, then stop for approval.
+
+PHASE 2 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 1 (submit selected JIRA issue to issue validation).
+- On Item Regression click, post the selected issue fields to the existing `POST /api/item-regression/issues/validate`.
+- While pending, disable the action and show validation progress.
+- Navigate only when a response contains `data.runId` and `data.issueContext`; pass those validated values to the regression route state.
+- On validation/API error, show the backend error message and remain on the JIRA page.
+- No candidate retrieval, evaluation, inclusion decision, result saving, result table, details, or export flow is included in Phase 2.
+
+IMPLEMENTED:
+- JIRA Item Regression action now sends projectKey, issueId, issueKey, summary, description, and acceptanceCriteria to the validation endpoint.
+- A pending state disables repeated submission and labels the action "Validating Issue".
+- A successful response is checked for `runId` and normalized issueContext before route navigation.
+- The route receives validated issueContext and runId.
+- Validation errors are shown in an error snackbar; failed validation does not navigate away from JIRA.
+
+PHASE 2 POSTMAN SUCCESS REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/issues/validate
+Headers: Content-Type: application/json
+Params: none
+Body:
+{
+  "projectKey": "SCRUM",
+  "issueId": "10041",
+  "issueKey": "SCRUM-10",
+  "summary": "Nurse Activities Raise Request",
+  "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+  "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 200, observed from the frontend request):
+{
+  "status": "success",
+  "message": "Issue context validated",
+  "data": {
+    "runId": "68ea3fdc-319b-4b2a-bc0a-8f02ecc4e895",
+    "issueContext": {
+      "projectKey": "SCRUM",
+      "issueId": "10041",
+      "issueKey": "SCRUM-10",
+      "summary": "Nurse Activities Raise Request",
+      "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+      "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+    },
+    "createdAt": "2026-11-09T10:09:29.790Z"
+  }
+}
+
+PHASE 2 POSTMAN VALIDATION FAILURE REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/issues/validate
+Headers: Content-Type: application/json
+Params: none
+Body:
+{
+  "projectKey": "SCRUM",
+  "issueId": "10041",
+  "issueKey": "SCRUM-10",
+  "summary": "",
+  "description": "",
+  "acceptanceCriteria": ""
+}
+
+ACTUAL VALIDATION FAILURE RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "Issue key and at least one usable issue text field are required."
+}
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed. Vite emitted the existing >500 kB chunk-size advisory.
+- Frontend browser test selected SCRUM-10 and observed the actual POST request above, HTTP 200 response, and navigation to `/item-regression` showing the selected issue title.
+- Browser test with an intercepted HTTP 400 response confirmed the error message is shown and the user remains on JIRA.
+- Direct request with empty issue text returned HTTP 400 and the exact error JSON above.
+- Frontend `http://localhost:3000/`: HTTP 200.
+- Backend GET `/api/health`: HTTP 200, status OK.
+- Phase snapshot captured in the conversation with the integrated browser, showing the Phase 2 destination page and selected issue.
+- Postman itself was not available as an execution tool. The request body and actual response above are provided for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 2 is implemented and browser/build/API tested. Stop here and wait for explicit user approval before Phase 3.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 3
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-2 is success, proceed to Phase-3"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement only Phase 3 of the agreed UI-first/API sequence: candidate retrieval. Checked the documented request/response contract and backend behavior; will wire it after validated issue context, handle synchronous/asynchronous completion and explicit errors, test, capture the snapshot, update this log, then stop for approval.
+
+PHASE 3 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 2.
+- Submit `issueContext` and documented default `candidateLimit: 50` to `POST /api/item-regression/runs/{runId}/retrieval`.
+- For HTTP 202, poll `GET /api/item-regression/jobs/{jobId}` until completed or failed.
+- Display retrieved candidate records and retrieval evidence for phase inspection.
+- Show explicit dependency errors and an explicit empty-result state.
+- Do not implement candidate evaluation, final result table, inclusion decisions, save log, testcase detail popup, or exports in this phase.
+
+IMPLEMENTED:
+- Added candidate retrieval to the regression page using validated `runId` and `issueContext`.
+- Candidate limit is 50, matching the backend architecture's request example.
+- Displays source-backed candidate ID, title, description, retrieval source, BM25 score, vector score, hybrid score, and rank.
+- Displays query, returned count, requested count, and retrieval method.
+- Handles HTTP 202 by polling the item-regression job endpoint and accepting pending/completed/failed status.
+- Shows backend errors and provides Retry; shows a distinct message when no candidates are returned.
+- Prevents duplicate retrieval POSTs during React StrictMode effect replay by sharing the in-flight request. Polling is allowed to complete even if the initiating effect is cleaned up; state updates remain gated by the active effect.
+
+PHASE 3 POSTMAN SUCCESS REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/68ea3fdc-319b-4b2a-bc0a-8f02ecc4e895/retrieval
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request",
+    "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+    "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+  },
+  "candidateLimit": 3
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Candidate retrieval completed",
+  "data": {
+    "runId": "68ea3fdc-319b-4b2a-bc0a-8f02ecc4e895",
+    "query": "Nurse Activities Raise Request\nAs a user, I want to nurse activities raise request so that the related functionality works as expected.\nGiven a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly.",
+    "candidateLimit": 3,
+    "candidates": [
+      {
+        "_id": "6adc87067a26901050157c53",
+        "module": "Ward-Nursing",
+        "id": "TC_4119",
+        "preRequisites": "Patient Should be Checkedin",
+        "title": "Nurse Activities - Raise Request - Lab",
+        "description": "Verify user able to Raise Lab Request",
+        "steps": "1. Launch  the application.                                                                              2. Login to the application with valid credentials                                              3.Click on Patient Service Tab and select Doctors and wards from the drop down.                                                                                  \r\n4.Navigate to Functions->Transactions->Nurse Dashboard\r\n5. Right Click on Patient IP Number and Navigate to Nurse Activities -> Raise Request.\r\n6. Select Lab Tab\r\n7. Select a Test and Click on Add.\r\n8. Click on Save.",
+        "expectedResults": "The Lab Request Should be raised Successfully and LRN Should be generated.",
+        "automationManual": "Automated",
+        "priority": "P2",
+        "risk": "Low",
+        "createdAt": "2026-10-24T10:23:02.488Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.9732,
+        "bm25Score": 95.91834259033203,
+        "bm25ScoreNormalized": 1,
+        "vectorScore": 0.9464411735534668,
+        "vectorScoreNormalized": 0.9464,
+        "hybridScore": 0.9732,
+        "foundIn": "both",
+        "originalRank": 1
+      },
+      {
+        "_id": "6adc87077a26901050157c8b",
+        "module": "Ward-Nursing",
+        "id": "TC_4175",
+        "preRequisites": "Patient Should be Checkedin",
+        "title": "Nurse Activities - Raise Request - Patient History",
+        "description": "Verify user able to view Patient History during Raise Request",
+        "steps": "1. Launch  the application.                                                                              2. Login to the application with valid credentials                                              3.Click on Patient Service Tab and select Doctors and wards from the drop down.                                                                                  \r\n4.Navigate to Functions->Transactions->Nurse Dashboard\r\n5. Right Click on Patient IP Number and Navigate to Nurse Activities -> Raise Request.\r\n6. Click on Patient History Icon",
+        "expectedResults": "Patient History should be displayed",
+        "automationManual": "Manual",
+        "priority": "P3",
+        "risk": "Low",
+        "createdAt": "2026-10-24T10:23:03.969Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.971,
+        "bm25Score": 95.42845153808594,
+        "bm25ScoreNormalized": 0.9949,
+        "vectorScore": 0.9471617341041565,
+        "vectorScoreNormalized": 0.9472,
+        "hybridScore": 0.971,
+        "foundIn": "both",
+        "originalRank": 2
+      },
+      {
+        "_id": "6adc87077a26901050157c6f",
+        "module": "Ward-Nursing",
+        "id": "TC_4147",
+        "preRequisites": "Patient Should be Checkedin",
+        "title": "Nurse Activities - Raise Request - LHK",
+        "description": "Verify user able to Raise LHK Request",
+        "steps": "1. Launch  the application.                                                                              2. Login to the application with valid credentials                                              3.Click on Patient Service Tab and select Doctors and wards from the drop down.                                                                                  \r\n4.Navigate to Functions->Transactions->Nurse Dashboard\r\n5. Right Click on Patient IP Number and Navigate to Nurse Activities -> Raise Request.\r\n6. Select LHK Tab\r\n7. Select Job Type and Job Priority\r\n8. Select Required At\r\n9. Enter Required Date and Time\r\n10. Click on Raise Request",
+        "expectedResults": "LHK Request Should be raised successfully and Request number should be generated",
+        "automationManual": "Automated",
+        "priority": "P4",
+        "risk": "Low",
+        "createdAt": "2026-10-24T10:23:03.969Z",
+        "sourceFile": "converted-1792836807810.json",
+        "score": 0.9678,
+        "bm25Score": 94.81781768798828,
+        "bm25ScoreNormalized": 0.9885,
+        "vectorScore": 0.9471175670622559,
+        "vectorScoreNormalized": 0.9471,
+        "hybridScore": 0.9678,
+        "foundIn": "both",
+        "originalRank": 3
+      }
+    ],
+    "retrievalEvidence": {
+      "method": "hybrid-bm25-vector",
+      "bm25CandidateCount": 40,
+      "vectorCandidateCount": 40,
+      "candidatesReturned": 3,
+      "embeddingModel": "mistral-embed"
+    }
+  }
+}
+
+PHASE 3 FRONTEND REQUEST OBSERVATION:
+The browser sent the same endpoint with `candidateLimit: 50` and the selected SCRUM-10 context. Actual response: HTTP 200, message "Candidate retrieval completed"; the UI rendered 50 candidate rows. The Postman example above uses candidateLimit 3 to keep the manually inspectable response compact.
+
+INVALID CANDIDATE LIMIT REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/68ea3fdc-319b-4b2a-bc0a-8f02ecc4e895/retrieval
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request"
+  },
+  "candidateLimit": 0
+}
+
+ACTUAL VALIDATION RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "candidateLimit must be a positive safe integer."
+}
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed. Vite emitted the existing >500 kB chunk-size advisory.
+- Direct Postman-style retrieval request with candidateLimit 3 returned HTTP 200 and three source-backed candidates with hybrid BM25/vector evidence.
+- Invalid candidateLimit 0 returned HTTP 400 with the expected error.
+- Browser test using the live retrieval API returned HTTP 200 and rendered 50 candidate rows.
+- Browser test using a simulated HTTP 202 confirmed two pending/completed job-status polls and displayed the completed candidate. This exposed and fixed a StrictMode effect-cleanup issue that initially prevented polling; after the fix, the simulated async flow passed.
+- Browser tests with simulated HTTP 502 and empty 200 responses confirmed explicit dependency error and no-results states.
+- A phase snapshot of the live retrieved candidates was captured in the conversation with the integrated browser.
+- Frontend `http://localhost:3000/`: HTTP 200; backend GET `/api/health`: HTTP 200, status OK.
+- Postman itself was not available as an execution tool. Request and actual API response are recorded here for manual Postman replay.
+
+PHASE STATUS:
+Frontend Phase 3 is implemented and browser/build/API tested. Stop here and wait for explicit user approval before Phase 4.
+
+USER FOLLOW-UP:
+User requested: "[STRICT] PROVIDE API ENDPOINT DETAILS HERE"
+
+ASSISTANT RESPONSE:
+Will provide the Phase 3 Postman endpoint, method, headers, path parameter, request body, and actual response details in the conversation. Phase 4 remains blocked until the user explicitly approves Phase 3.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 4
+======================================================================
+
+USER APPROVAL:
+User stated: "Phase-3 success, proceed to phase-4 [STRICT] PROVED API ENDPOINT DETAILS HERE"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement only Phase 4: evaluate the retrieved candidates using the documented evaluation API, handle synchronous/asynchronous responses, and show evaluation output and errors for inspection. Will include exact Postman endpoint/request/response details in the completion message, capture a phase snapshot, update this log, and stop for approval.
+
+PHASE 4 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 3.
+- Submit validated issueContext and retrieved candidates to `POST /api/item-regression/runs/{runId}/evaluation`.
+- Handle synchronous HTTP 200 and asynchronous HTTP 202 by polling `GET /api/item-regression/jobs/{jobId}` until completed or failed.
+- Display source testcase description, AI score, AI reasoning, source AI priority and regression recommendation (`Relevant` or `Not Relevant`) for phase inspection.
+- Display explicit evaluation errors with a retry action and a specific empty-evaluation state.
+- Do not implement inclusion decision calculation, final result table semantics, saving results, testcase detail popup, or exports in this phase.
+
+IMPLEMENTED:
+- Added candidate evaluation after successful candidate retrieval.
+- Evaluation POST uses the same validated runId and issueContext plus the retrieved candidate array.
+- Handles HTTP 202 with pending/completed/failed status polling through the documented job endpoint.
+- Prevents duplicate request dispatch during React StrictMode effect replay; allows a started job to complete after effect cleanup, while gating UI state updates to the active effect.
+- Displays evaluation count, method, TC ID, testcase description, AI score, reasoning, priority, and regression recommendation.
+- Shows backend errors and offers retry; empty candidate arrays render an explicit no-results message.
+
+PHASE 4 POSTMAN SUCCESS REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/6d0d5a81-7520-4f91-9f68-b4a0ccab7d15/evaluation
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request",
+    "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+    "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+  },
+  "candidates": [
+    {
+      "id": "TC_4119",
+      "module": "Ward-Nursing",
+      "title": "Nurse Activities - Raise Request - Lab",
+      "description": "Verify user able to Raise Lab Request",
+      "priority": "P2",
+      "foundIn": "both",
+      "bm25Score": 95.91834259033203,
+      "vectorScore": 0.9464411735534668,
+      "hybridScore": 0.9732,
+      "originalRank": 1
+    }
+  ]
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Candidate evaluation completed",
+  "data": {
+    "runId": "6d0d5a81-7520-4f91-9f68-b4a0ccab7d15",
+    "results": [
+      {
+        "id": "TC_4119",
+        "module": "Ward-Nursing",
+        "title": "Nurse Activities - Raise Request - Lab",
+        "description": "Verify user able to Raise Lab Request",
+        "priority": "P2",
+        "foundIn": "both",
+        "bm25Score": 95.91834259033203,
+        "vectorScore": 0.9464411735534668,
+        "hybridScore": 0.9732,
+        "originalRank": 1,
+        "rerankScore": 0.9,
+        "rerankModel": "openai/gpt-oss-120b",
+        "rerankProvider": "groq",
+        "fallbackUsed": false,
+        "newRank": 1,
+        "tcId": "TC_4119",
+        "aiScore": 90,
+        "reasoning": "Semantic reranking compared the issue text with testcase title, module, priority, and description. Score: 90/100. Retrieval evidence: retrieved by both; hybrid score 0.9732; BM25 score 95.9183; vector score 0.9464. Source testcase priority P2 is retained; no separate priority mapping is defined.",
+        "aiPriority": "P2",
+        "result": "Relevant"
+      }
+    ],
+    "candidatesEvaluated": 1,
+    "evaluationEvidence": {
+      "method": "configured-semantic-reranker",
+      "relevantScoreThreshold": 55,
+      "prioritySource": "testcase priority retained because no separate priority mapping is defined",
+      "fallbackUsed": false
+    }
+  }
+}
+
+PHASE 4 INVALID CANDIDATE REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/6d0d5a81-7520-4f91-9f68-b4a0ccab7d15/evaluation
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request"
+  },
+  "candidates": "not-an-array"
+}
+
+ACTUAL VALIDATION RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "candidates must be an array returned by candidate retrieval."
+}
+
+ASYNCHRONOUS API CONTRACT (IF HTTP 202):
+- Evaluation response: `{"status":"success","message":"Evaluation started","data":{"jobId":"<job UUID>"}}`.
+- Poll: `GET http://localhost:3001/api/item-regression/jobs/<job UUID>`; no request body.
+- Pending response has `data.status: "pending"`.
+- Completed response has `data.status: "completed"` and `data.result.results`.
+- Failed jobs have `data.status: "failed"` and `data.error.message`.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed. Vite emitted the existing >500 kB chunk-size advisory.
+- Postman-style real evaluation request above: HTTP 200; one retrieved testcase evaluated to AI score 90, priority P2, result Relevant; `fallbackUsed: false`.
+- Invalid `candidates` type returned HTTP 400 and the expected message.
+- Live browser flow evaluated all 50 retrieved candidates synchronously with HTTP 200 and rendered all 50 result rows.
+- Simulated HTTP 202 evaluation flow was verified: client polled pending then completed and rendered the result.
+- Simulated HTTP 502 evaluation failure showed the explicit reranking-service error and retry action.
+- Simulated empty retrieval/evaluation sent an empty candidate array and showed explicit empty-result messages.
+- A transient initial curl test used incorrectly quoted inline JSON and produced a parser-level 400; the request was corrected to send a JSON file, after which the intended validation test returned the documented 400 response.
+- Frontend production build passed; frontend HTTP 200 and backend `/api/health` HTTP 200.
+- A phase snapshot showing the live Candidate Evaluation table was captured in the conversation with the integrated browser.
+- Postman itself was not available as an execution tool. The actual request body and response are included above for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 4 is implemented and browser/build/API tested. Stop here and wait for explicit user approval before Phase 5.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 5
+======================================================================
+
+USER APPROVAL:
+User stated: "Proceed to phase-5"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement only Phase 5: calculate inclusion decisions from evaluation results using the documented endpoint and display returned `To Be Included` values. Will test the decision request and score-boundary behavior, capture the phase snapshot, record API details, and stop for approval.
+
+PHASE 5 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 4.
+- Submit evaluated results to `POST /api/item-regression/runs/{runId}/decisions`.
+- Display returned `toBeIncluded` values alongside the corresponding evaluation rows.
+- Surface decision errors and provide Retry.
+- Verify the exact 70 cutoff (`69` is No; `70` is Yes).
+- Do not save the run log, add final page restoration, testcase popup, or exports in this phase.
+
+IMPLEMENTED:
+- Added decision-calculation request after successful evaluation.
+- Passes `evaluation.data.results` as the decisions endpoint `results` array with the current validated `runId`.
+- Validates the returned `data.results` shape.
+- Displays server-returned `toBeIncluded` in the evaluation results table.
+- Shows calculation progress; on failure, shows the backend error and Retry action.
+- Shares an in-flight decision promise to avoid duplicate calls during StrictMode effect replay.
+
+PHASE 5 POSTMAN SCORE-BOUNDARY REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/6d0d5a81-7520-4f91-9f68-b4a0ccab7d15/decisions
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "results": [
+    { "tcId": "TC_SCORE_69", "aiScore": 69, "result": "Relevant" },
+    { "tcId": "TC_SCORE_70", "aiScore": 70, "result": "Relevant" }
+  ]
+}
+
+ACTUAL RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Inclusion decisions calculated",
+  "data": {
+    "runId": "6d0d5a81-7520-4f91-9f68-b4a0ccab7d15",
+    "results": [
+      { "tcId": "TC_SCORE_69", "aiScore": 69, "result": "Relevant", "toBeIncluded": "No" },
+      { "tcId": "TC_SCORE_70", "aiScore": 70, "result": "Relevant", "toBeIncluded": "Yes" }
+    ]
+  }
+}
+
+INVALID AI SCORE REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/6d0d5a81-7520-4f91-9f68-b4a0ccab7d15/decisions
+Headers: Content-Type: application/json
+Params: `runId` path parameter
+Body:
+{
+  "results": [
+    { "tcId": "TC_SCORE_INVALID", "aiScore": 101 }
+  ]
+}
+
+ACTUAL INVALID SCORE RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "Result at index 0 must be an object with an aiScore from 0 to 100."
+}
+
+LIVE FRONTEND REQUEST/RESPONSE:
+- Browser request: `POST /api/item-regression/runs/{runId}/decisions`; body `{ "results": [<50 actual evaluation result objects>] }`.
+- Actual response: HTTP 200, message "Inclusion decisions calculated", with `data.results` and a `toBeIncluded` field per evaluated testcase.
+- UI displayed 50 results; one observed live run showed 41 Yes and 9 No; a subsequent verification run showed 38 Yes and 12 No because live AI evaluations can vary.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed. Vite emitted the existing >500 kB chunk-size advisory.
+- Boundary request verified `aiScore: 69` -> `No` and `aiScore: 70` -> `Yes`.
+- Out-of-range `aiScore: 101` returned HTTP 400 with the expected message.
+- Live browser flow calculated decisions for all 50 evaluated candidates and showed Yes/No values in the evaluation table.
+- Simulated decisions API HTTP 400 displayed the explicit error and Retry action.
+- Frontend `http://localhost:3000/`: HTTP 200; backend `/api/health`: HTTP 200, status OK.
+- Phase snapshot captured in the conversation with the `To Be Included` column and values visible.
+- Postman itself was not available as an execution tool. The endpoint, request bodies, and actual response bodies are recorded here for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 5 is implemented and browser/build/API tested. Stop here and wait for explicit user approval before Phase 6.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 6
+======================================================================
+
+USER APPROVAL:
+User stated: "proceed to phase-6"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Frontend Phase 6 only: save the final decided results as a JSON run log using the existing endpoint, show the saved filename or a retryable error, verify persistence and validation, capture a phase snapshot, and stop before Phase 7.
+
+PHASE 6 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 5: save final results and inclusion decisions.
+- POST `issueContext` and the authoritative decision response `data.results` to the existing run-log endpoint.
+- Display a saving state, the saved filename after HTTP 201, or an explicit error with Retry.
+- Verify successful persistence and invalid-decision handling.
+- Do not implement loading/restoring saved results, testcase detail, or export.
+
+IMPLEMENTED:
+- Automatically save after inclusion decisions complete successfully.
+- POST the current validated `issueContext` and `decisions.data.results` to `/api/item-regression/runs/{runId}/log`.
+- Require HTTP 201 and a response filename/creation timestamp before showing success.
+- Show progress while saving; surface backend errors and provide Retry; success displays the returned JSON filename.
+- Reuse an in-flight save promise to avoid duplicate requests during React StrictMode effect replay.
+
+PHASE 6 POSTMAN SUCCESS REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/aa84a9b1-6a74-40f2-b619-368577b54ea5/log
+Headers: Content-Type: application/json
+Params: path `runId` = `aa84a9b1-6a74-40f2-b619-368577b54ea5`
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request",
+    "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+    "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+  },
+  "results": [
+    {
+      "tcId": "TC_4119",
+      "id": "TC_4119",
+      "title": "Nurse Activities - Raise Request - Lab",
+      "description": "Verify user able to Raise Lab Request",
+      "aiScore": 90,
+      "reasoning": "Semantic reranking matched the issue text and testcase.",
+      "aiPriority": "P2",
+      "result": "Relevant",
+      "toBeIncluded": "Yes"
+    }
+  ]
+}
+
+ACTUAL SUCCESS RESPONSE (HTTP 201):
+{
+  "status": "success",
+  "message": "Run log saved",
+  "data": {
+    "runId": "aa84a9b1-6a74-40f2-b619-368577b54ea5",
+    "filename": "SCRUM-10_09112026_161609.json",
+    "createdAt": "2026-11-09T10:46:09.612Z"
+  }
+}
+
+INVALID DECISION REQUEST:
+Method: POST
+URL: http://localhost:3001/api/item-regression/runs/aa84a9b1-6a74-40f2-b619-368577b54ea5/log
+Headers: Content-Type: application/json
+Body:
+{
+  "issueContext": {
+    "projectKey": "SCRUM",
+    "issueId": "10041",
+    "issueKey": "SCRUM-10",
+    "summary": "Nurse Activities Raise Request",
+    "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+    "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+  },
+  "results": [
+    { "tcId": "TC_SCORE_70", "aiScore": 70, "toBeIncluded": "No" }
+  ]
+}
+
+ACTUAL VALIDATION RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "Result at index 0 must have an aiScore from 0 to 100 and a matching toBeIncluded decision."
+}
+
+LIVE BROWSER REQUEST/RESPONSE:
+- The Item Regression page automatically posted its final decision results to the run-log endpoint.
+- Browser UI displayed: `Run log saved: SCRUM-10_09112026_161529.json`.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed; Vite reported the existing large-chunk advisory (>500 kB).
+- Direct successful save returned HTTP 201 and the expected success envelope, filename, and creation timestamp.
+- GET `/api/item-regression/runs/{runId}/results` returned HTTP 200; one persisted result was read back with `toBeIncluded: "Yes"`. This was a verification request only; Phase 7 UI loading was not implemented.
+- Mismatched `aiScore: 70` / `toBeIncluded: "No"` returned HTTP 400 with the expected explicit validation error.
+- The browser displayed the actual saved filename and success state; a screenshot of the saved-results UI was captured in the conversation.
+- Frontend and backend services were reachable; frontend root returned HTTP 200.
+- Postman itself was not available as an execution tool. The actual request/response details are recorded above for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 6 is implemented and locally API/build/browser tested. Stop here and wait for explicit user approval before Phase 7.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 7
+======================================================================
+
+USER APPROVAL:
+User stated: "proceed"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Frontend Phase 7 only: load saved run results from the existing results endpoint after a successful save, render the table from the persisted response, show explicit loading/errors with Retry, test the API contract, capture a phase snapshot, and stop before Phase 8.
+
+PHASE 7 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 6: load saved results for the table or page restoration.
+- After successful run-log save, GET the saved results by `runId`.
+- Validate the response shape and run ID; render the results table from the saved response rather than the in-memory decision response.
+- Show loading, empty, and error states; offer Retry for load errors.
+- Do not implement testcase detail or Excel/PDF export.
+
+IMPLEMENTED:
+- Added a saved-results loading state and GET request after the run log is successfully saved.
+- Validates HTTP 200, success status, matching `runId`, issue context, and results array before accepting the response.
+- Uses the persisted results and inclusion decisions as the source for the results table.
+- Added a loading indicator, explicit error alert with Retry, empty saved-results message, and visible loaded-run issue key.
+- Shares an in-flight GET promise to prevent duplicate requests during React StrictMode effect replay.
+
+PHASE 7 POSTMAN REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/aa84a9b1-6a74-40f2-b619-368577b54ea5/results
+Headers: none required
+Params: path `runId` = `aa84a9b1-6a74-40f2-b619-368577b54ea5`
+Body: none
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Run results retrieved",
+  "data": {
+    "runId": "aa84a9b1-6a74-40f2-b619-368577b54ea5",
+    "createdAt": "2026-11-09T10:46:09.612Z",
+    "issueContext": {
+      "projectKey": "SCRUM",
+      "issueId": "10041",
+      "issueKey": "SCRUM-10",
+      "summary": "Nurse Activities Raise Request",
+      "description": "As a user, I want to nurse activities raise request so that the related functionality works as expected.",
+      "acceptanceCriteria": "Given a nurse user, when they access ward management features, then they should be able to perform and track patient-related activities seamlessly."
+    },
+    "results": [
+      {
+        "reasoning": "Semantic reranking matched the issue text and testcase.",
+        "id": "TC_4119",
+        "description": "Verify user able to Raise Lab Request",
+        "aiPriority": "P2",
+        "aiScore": 90,
+        "toBeIncluded": "Yes",
+        "tcId": "TC_4119",
+        "title": "Nurse Activities - Raise Request - Lab",
+        "result": "Relevant"
+      }
+    ]
+  }
+}
+
+MISSING RUN RESPONSE (HTTP 404):
+{
+  "status": "error",
+  "message": "Run log not found"
+}
+
+INVALID RUN ID RESPONSE (HTTP 400):
+{
+  "status": "error",
+  "message": "A valid runId from issue validation is required."
+}
+
+LIVE BROWSER VERIFICATION:
+- The page completed the save and then loaded saved results for `SCRUM-10`.
+- The results table was displayed from the saved-results response.
+- Captured a Phase 7 screenshot showing the saved-log success, loaded issue key, and persisted testcase results table.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed; Vite reported the existing large-chunk advisory (>500 kB).
+- Existing saved run returned HTTP 200 with issue context, result details, and the inclusion decision.
+- Unknown UUID returned HTTP 404 with `Run log not found`.
+- Invalid `runId` returned HTTP 400 with the documented validation message.
+- Browser displayed `Saved results loaded for SCRUM-10.` and rendered the persisted results table.
+- Frontend and backend services remain available; Phase 7 is frontend-only and introduced no backend edits.
+- Postman itself was not available as an execution tool. The actual request and responses are recorded above for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 7 is implemented and locally API/build/browser tested. Stop here and wait for explicit user approval before Phase 8.
+
+======================================================================
+FRONTEND IMPLEMENTATION — PHASE 8
+======================================================================
+
+USER APPROVAL:
+User stated: "proceed"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement Frontend Phase 8 only: make TC IDs hyperlinks, fetch the selected testcase detail, show its architecture-defined fields in a read-only popup titled with TC ID and description, support close/retry, test the API and browser flow, capture the required screenshot, record the request/response, and stop before export.
+
+PHASE 8 SCOPE:
+- Implement Frontend Architecture API interaction sequence step 7: fetch testcase detail by TC ID when its hyperlink is clicked.
+- Display a read-only popup with title `<TC ID> - <TC Desc>`.
+- Show columns Steps, Expected Result, Actual Result, Evidence/ Snaps, Priority, Executed By, Executed On, Result.
+- Preserve `"NA"` for source fields with no execution data.
+- Provide CLOSE and explicit loading/error/retry behavior.
+- Do not implement Excel/PDF export (next architecture API step).
+
+IMPLEMENTED:
+- Rendered each saved-result TC ID as an actual hyperlink.
+- On click, GET the corresponding testcase detail endpoint and validate its success envelope and matching TC ID.
+- Added a read-only dialog titled with testcase ID and description; displays all eight architecture-specified detail fields in a table.
+- Added loading and explicit error/retry states; CLOSE dismisses the dialog.
+- Prevents duplicate in-flight requests during StrictMode effect replay.
+
+PHASE 8 POSTMAN SUCCESS REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/testcases/TC_4119
+Headers: none required
+Params: path `tcId` = `TC_4119`
+Body: none
+
+ACTUAL SUCCESS RESPONSE (HTTP 200):
+{
+  "status": "success",
+  "message": "Testcase retrieved",
+  "data": {
+    "tcId": "TC_4119",
+    "title": "Nurse Activities - Raise Request - Lab",
+    "description": "Verify user able to Raise Lab Request",
+    "module": "Ward-Nursing",
+    "preRequisites": "Patient Should be Checkedin",
+    "steps": "1. Launch  the application.                                                                              2. Login to the application with valid credentials                                              3.Click on Patient Service Tab and select Doctors and wards from the drop down.                                                                                  \r\n4.Navigate to Functions->Transactions->Nurse Dashboard\r\n5. Right Click on Patient IP Number and Navigate to Nurse Activities - > Raise Request.\r\n6. Select Lab Tab\r\n7. Select a Test and Click on Add.\r\n8. Click on Save.",
+    "expectedResult": "The Lab Request Should be raised Successfully and LRN Should be generated.",
+    "actualResult": "NA",
+    "evidence": "NA",
+    "priority": "P2",
+    "executedBy": "NA",
+    "executedOn": "NA",
+    "result": "NA"
+  }
+}
+
+MISSING TESTCASE RESPONSE (HTTP 404):
+Request: GET http://localhost:3001/api/item-regression/testcases/IRA-NOT-FOUND
+{
+  "status": "error",
+  "message": "Testcase not found"
+}
+
+INVALID TESTCASE ID RESPONSE (HTTP 400):
+Request: GET http://localhost:3001/api/item-regression/testcases/%20
+{
+  "status": "error",
+  "message": "A valid testcase ID is required."
+}
+
+LIVE BROWSER VERIFICATION:
+- Clicked the `TC_4119` hyperlink in the saved results table.
+- Popup title displayed `TC_4119 - Verify user able to Raise Lab Request`.
+- Popup displayed all eight requested columns; unavailable execution data rendered as `NA`.
+- CLOSE dismissed the popup; verified the dialog and CLOSE button were no longer present.
+- Captured a Phase 8 screenshot of the read-only testcase detail popup and source data.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed; Vite reported the existing large-chunk advisory (>500 kB).
+- Existing testcase `TC_4119` returned HTTP 200 with source details and `NA` execution metadata.
+- Unknown testcase returned HTTP 404; invalid ID returned HTTP 400 with the documented messages.
+- Browser verified the TC ID hyperlink, fetched detail, title/columns/NA values, and CLOSE behavior.
+- Frontend root and backend health endpoint returned HTTP 200.
+- Postman itself was not available as an execution tool. The actual request and responses are recorded above for manual Postman verification.
+
+PHASE STATUS:
+Frontend Phase 8 is implemented and locally API/build/browser tested. Stop here and wait for explicit user approval before the export phase.
+
+======================================================================
+FRONTEND EXPORT PHASE — ARCHITECTURE API STEP 8
+======================================================================
+
+USER APPROVAL:
+User stated: "proceed"
+
+ASSISTANT IMPLEMENTATION RESPONSE:
+Will implement the remaining architecture export flow: add Excel/PDF options to Export, download backend-generated included-only files using their returned filenames, display explicit errors, test both formats and filtering, capture a phase snapshot, and stop.
+
+SCOPE:
+- Implement Frontend Architecture API interaction sequence step 8 / Backend Architecture Phase 8.
+- Keep export generated by the backend so its inclusion filtering, testcase detail enrichment, and Asia/Kolkata filename are authoritative.
+- Expose Content-Disposition to the frontend because the client needs the backend filename to name the downloaded file.
+- Do not change backend export filtering/generation or add another API.
+
+IMPLEMENTED:
+- Added an Export menu with Excel and PDF choices at the top-right of the Item Regression page.
+- Disabled export until saved results have loaded, and while an export is in progress.
+- GETs `/api/item-regression/runs/{runId}/export?format=xlsx|pdf` as a binary Blob.
+- Validates the HTTP status, content type, returned filename, run issue key, timestamp pattern, and requested extension before initiating the download.
+- Shows the actual downloaded filename on success and a visible error on failure.
+- Parses JSON error envelopes returned as binary Blob errors.
+- Configured CORS to expose `Content-Disposition`; restarted backend and confirmed it is responding.
+
+POSTMAN EXCEL REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f/export?format=xlsx
+Headers: none required
+Params: path `runId` = `d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f`; query `format=xlsx`
+Body: none
+
+ACTUAL EXCEL RESPONSE:
+HTTP 200
+Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+Content-Disposition: attachment; filename="SCRUM-10_09112026_162825.xlsx"
+Binary file size: 19,044 bytes
+
+POSTMAN PDF REQUEST:
+Method: GET
+URL: http://localhost:3001/api/item-regression/runs/d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f/export?format=pdf
+Headers: none required
+Params: path `runId` = `d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f`; query `format=pdf`
+Body: none
+
+ACTUAL PDF RESPONSE:
+HTTP 200
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="SCRUM-10_09112026_162825.pdf"
+Valid `%PDF-` signature; binary file size: 2,218 bytes
+
+FILTER VERIFICATION FIXTURE:
+- Created a run with two decided results: TC_4119 (`toBeIncluded: Yes`) and TC_4121 (`toBeIncluded: No`).
+- Excel response parsed successfully with the existing `xlsx` dependency.
+- Workbook `Included Results` contained exactly one row: TC_4119, `To Be Included: Yes`; no excluded testcase rows were present.
+- PDF response returned a valid PDF binary with the correct MIME type and generated filename. Backend export code passes the same Yes-filtered result set to PDF generation.
+
+ERROR RESPONSES:
+Invalid format request:
+GET http://localhost:3001/api/item-regression/runs/d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f/export?format=csv
+HTTP 400
+{"status":"error","message":"format must be either xlsx or pdf."}
+
+Missing run request:
+GET http://localhost:3001/api/item-regression/runs/00000000-0000-4000-8000-000000000000/export?format=pdf
+HTTP 404
+{"status":"error","message":"Run log not found"}
+
+LIVE BROWSER VERIFICATION:
+- Export > Excel downloaded and displayed `Export downloaded: SCRUM-10_09112026_162900.xlsx`.
+- Export > PDF downloaded and displayed `Export downloaded: SCRUM-10_09112026_162838.pdf`.
+- Simulated HTTP 500 returned an explicit visible `Simulated export failure` alert; a subsequent actual PDF export succeeded.
+- Captured a phase screenshot showing the Export button and successful Excel filename.
+
+TEST OUTCOME:
+- `npm --prefix client run build`: passed; Vite reported the existing large-chunk advisory (>500 kB).
+- Direct XLSX and PDF API requests both returned HTTP 200 with correct MIME types and timestamped filenames.
+- Excel file parsed and contained only the one included testcase from the mixed inclusion fixture.
+- PDF was confirmed as a valid binary response with `%PDF-` signature.
+- Invalid format returned HTTP 400; missing run returned HTTP 404.
+- Browser verified successful downloads for both options and visible handling of simulated server error.
+- CORS response included `Access-Control-Expose-Headers: Content-Disposition`.
+- Frontend root and backend health returned HTTP 200.
+- Postman itself was not available as an execution tool. The actual request details and responses are recorded above for manual Postman verification.
+
+PHASE STATUS:
+Frontend export flow is implemented and locally API/build/browser tested. Stop here and wait for any further user instruction.
+
+======================================================================
+CONVERSATION RECORD — EXPORT PHASE COMPLETION AND LOG REQUEST
+======================================================================
+
+USER MESSAGE:
+Timestamp: 2026-11-09T16:25:20.419+05:30
+Text: "proceed"
+Attachment/context: Shared browser page `http://localhost:3000/item-regression`.
+
+ASSISTANT RESPONSE BEFORE IMPLEMENTATION:
+"I’ll implement the remaining export flow from the frontend architecture: an Export menu with Excel/PDF options that downloads the backend-generated file for the current saved run. I’ll check the exact response headers and filtering contract, then test both formats and the UI before recording the phase."
+
+IMPLEMENTATION DISCUSSION AND VERIFIED RESULTS:
+- Added Excel/PDF options to Export and backend-file download behavior, response validation, success filename notice, and visible export error.
+- Configured CORS to expose `Content-Disposition` and restarted the backend. The backend health endpoint and frontend remained available.
+- Tested actual xlsx and pdf requests; both returned HTTP 200, correct MIME types and timestamped filenames.
+- Tested a mixed fixture containing TC_4119 (`Yes`) and TC_4121 (`No`): parsed the resulting Excel workbook and verified it contains only TC_4119 with `To Be Included: Yes`.
+- Tested invalid format (HTTP 400) and missing run (HTTP 404).
+- Tested both export choices in the browser, simulated an HTTP 500 and verified the explicit error message, then retried with a successful PDF.
+- Captured an export completion screenshot; frontend build passed with the existing chunk-size advisory.
+- Recorded implementation and test details in the preceding `FRONTEND EXPORT PHASE — ARCHITECTURE API STEP 8` section.
+
+ASSISTANT RESPONSE:
+"## Export phase complete — architecture API step 8
+
+The page now offers **Excel** and **PDF** under **Export**. Both downloads use the backend-generated file and filename. The filename header is exposed to the frontend, and export errors appear in the UI.
+
+### Postman requests
+
+**Excel**
+- `GET http://localhost:3001/api/item-regression/runs/d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f/export?format=xlsx`
+- No request body or required headers
+- **Actual response:** HTTP 200; Excel MIME type; `Content-Disposition: attachment; filename=\"SCRUM-10_09112026_162825.xlsx\"`; 19,044 bytes
+
+**PDF**
+- `GET http://localhost:3001/api/item-regression/runs/d8bc05b9-38a2-49d2-8b8c-c48fa97c3b3f/export?format=pdf`
+- No request body or required headers
+- **Actual response:** HTTP 200; `application/pdf`; `Content-Disposition: attachment; filename=\"SCRUM-10_09112026_162825.pdf\"`; valid PDF signature
+
+Verified an Excel export containing one included and one excluded testcase produced **only the included TC_4119 row**. Invalid format returned HTTP 400; a missing run returned HTTP 404. The browser downloaded both formats, and a simulated server error appeared visibly before a subsequent export succeeded.
+
+The frontend build passed, and both services responded with HTTP 200. I captured the phase screenshot and recorded the request details and test evidence in [IRA_BE_ImplentLOG.txt](/D:/GenAI_Course/ClassroomSession/Week08Day01/rag-mongo-demo_E2E/rag-mongo-demo_E2E/IRA_BE_ImplentLOG.txt). The frontend change is in [ItemRegressionEntryPage.jsx](/D:/GenAI_Course/ClassroomSession/Week08Day01/rag-mongo-demo_E2E/rag-mongo-demo_E2E/client/src/components/item-regression/ItemRegressionEntryPage.jsx); the filename-header CORS configuration is in [server/index.js](/D:/GenAI_Course/ClassroomSession/Week08Day01/rag-mongo-demo_E2E/rag-mongo-demo_E2E/server/index.js).
+
+Postman itself was unavailable, so the locally tested endpoint details above are ready for manual Postman verification. I’ll wait for your next instruction."
+
+USER MESSAGE:
+Timestamp: 2026-11-09T16:30:59.401+05:30
+Text: "save all conversation and response in log."
+Attachment/context: Shared browser page `http://localhost:3000/item-regression`.
+
+ASSISTANT ACTION:
+Appended this conversation record to `IRA_BE_ImplentLOG.txt`, preserving the user's phase authorization, assistant's implementation update and completion response, and a summary of the verified work. Earlier phase-specific prompts, implementation discussions, API bodies/responses, and validation evidence remain in their corresponding log sections.
+
+ASSISTANT RESPONSE:
+"Recorded the latest export-phase conversation, implementation update, completion response, and your log request in `IRA_BE_ImplentLOG.txt`. The phase-specific implementation evidence and API responses remain in the preceding sections."
